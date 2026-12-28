@@ -1,6 +1,6 @@
 import os
 from flask import Flask, request, jsonify
-from utils import preprocess_data, nmf, get_anime_name
+from utils import preprocess_data, nmf, get_anime_name, mark_unrated_watches
 from llm import askgpt, response
 import pickle 
 import pandas as pd
@@ -25,6 +25,8 @@ if os.path.exists('data/nmf_components.pkl'):
 else:
     print('NMF components not found. Will need to recalculate NMF components.')
     w1, h1, user_item_matrix = nmf(training_data, redo=True)
+
+mark_unrated_watches(user_item_matrix, ratings)
 
 app = Flask(__name__)
 
