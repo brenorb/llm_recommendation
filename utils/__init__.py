@@ -85,6 +85,7 @@ def feature_engineer(ratings: pd.DataFrame, anime: pd.DataFrame) -> tuple:
             - ratings (DataFrame): The processed ratings DataFrame with additional features.
             - features (list): A list of DataFrames containing various feature counts and ratings.
     """
+    ratings = ratings.copy()
     # Number of anime watched by each user
     ratings['total_watch'] = ratings['user_id'].map(ratings['user_id'].value_counts())
     
@@ -94,8 +95,8 @@ def feature_engineer(ratings: pd.DataFrame, anime: pd.DataFrame) -> tuple:
 
     # Average popularity for each user total anime watched
     user_stats = ratings.merge(anime[['anime_id', 'members']], on='anime_id', how='left')
-    user_stats = user_stats.groupby('user_id').mean()['members'].reset_index()
-    ratings = ratings.merge(user_stats, on='user_id', how='left').rename(columns={'members': 'avg_members'}, inplace=True)
+    popularity = user_stats.groupby('user_id')['members'].mean()
+    ratings['avg_members'] = ratings['user_id'].map(popularity)
 
     # Genre watch counts for each user
     user_genre_data = ratings.merge(anime[['anime_id', 'genre']], on='anime_id', how='left')

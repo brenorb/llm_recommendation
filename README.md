@@ -1,6 +1,18 @@
 # llm_recommendation
 App for recommending anime with LLMs
 
+## User features
+
+Pass the two frames from `preprocess_data` to `utils.feature_engineer(ratings, anime)`.
+The returned rows include `total_watch`, `avg_members` and `avg_rating`.
+Unrated shows count towards watch history and average popularity. Only positive
+scores contribute to rating averages. Users without a score have a missing
+average and no row in the genre ratings table.
+
+The second return value contains watch shares and mean ratings, in pairs for
+genre, episode range and type. Each genre tag counts once, so a show tagged
+Action and Drama contributes to both.
+
 ## Quick Start Guide
 
 ### Prerequisites
