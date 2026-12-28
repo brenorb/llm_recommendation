@@ -199,41 +199,89 @@ def nmf(training_data: pd.DataFrame, redo: bool = False) -> tuple:
     
     return w1, h1, user_item_matrix
 
-def recommend(user: int, w1: np.ndarray, h1: np.ndarray, user_item_matrix: pd.DataFrame) -> tuple:
-    """
-    Recommends anime for a specific user based on NMF components.
+def mark_unrated_watches(matrix, ratings):
+    """Mark watched titles in place without fitting factors on missing scores."""
+    unrated = ratings.loc[ratings.rating <= 0]
+    rows = matrix.index.get_indexer(unrated.user_id)
+    cols = matrix.columns.get_indexer(unrated.anime_id)
+    keep = (rows >= 0) & (cols >= 0)
+    matrix.values[rows[keep], cols[keep]] = -1
 
-    Args:
-        user (int): The user ID for whom to recommend anime.
-        w1 (ndarray): The user-group matrix from NMF.
-        h1 (ndarray): The group-anime matrix from NMF.
-        user_item_matrix (DataFrame): The user-item matrix.
 
-    Returns:
-        tuple: A tuple containing:
-            - rec_anime_id (Index): Recommended anime IDs.
-            - rec_weight (ndarray): Corresponding weights for the recommendations.
-    """
-    r_user = user_item_matrix.index.get_loc(user)
+def _normalize(values):
+    total = values.sum()
+    return values / total if total else np.zeros_like(values, dtype=float)
 
+
+def _components(user, w1, h1, matrix, neighbors):
+    """Return candidate positions, normalized group scores and local ratings."""
+    from sklearn.metrics.pairwise import cosine_similarity
+
+    if neighbors < 1:
+        raise ValueError("neighbors must be positive")
+    if w1.shape[0] != len(matrix) or h1.shape != (w1.shape[1], matrix.shape[1]):
+        raise ValueError("factor dimensions do not match the training matrix")
+    row = matrix.index.get_loc(user)
     groups = w1.argmax(axis=1)
-    user_group = groups[r_user]
+    group = groups[row]
+    candidates = np.flatnonzero(matrix.iloc[row].isna().to_numpy())
+    prior = _normalize(h1[group, candidates])
+    peers = np.flatnonzero(groups == group)
+    peers = peers[peers != row]
+    if not peers.size or not candidates.size:
+        return candidates, prior, prior
 
-    group_users = np.where(groups == user_group)
+    similarities = cosine_similarity(w1[row:row + 1], w1[peers])[0]
+    order = np.argsort(-similarities, kind="stable")[:neighbors]
+    order = order[similarities[order] > 0]
+    if not order.size:
+        return candidates, prior, prior
 
-    group_anime = h1[user_group, :]
-    
-    # Remove watched anime from recommendations
-    watched_anime = user_item_matrix.loc[user].dropna().index
-    watched_cols = np.array([user_item_matrix.columns.get_loc(col) for col in watched_anime])
+    ratings = matrix.iloc[peers[order], candidates].to_numpy(dtype=float, na_value=np.nan)
+    valid = np.isfinite(ratings) & (ratings > 0)
+    weights = similarities[order]
+    totals = weights @ np.where(valid, ratings, 0)
+    support = weights @ valid
+    means = np.divide(totals, support, out=np.zeros_like(totals), where=support > 0)
+    return candidates, prior, _normalize(means) if means.any() else prior
 
-    rec_cols = np.argsort(group_anime)[::-1]
-    rec_cols = rec_cols[~np.isin(rec_cols, watched_cols)]
 
-    rec_anime_id = user_item_matrix.iloc[r_user, rec_cols].index
-    rec_weight = group_anime[rec_cols] / np.sum(group_anime[rec_cols])
-    
-    return rec_anime_id, rec_weight
+def recommend(user, w1, h1, user_item_matrix, *, neighbors=10, group_weight=0.5):
+    """Rank unseen titles using the group and its nearest members in NMF space."""
+    if not 0 <= group_weight <= 1:
+        raise ValueError("group_weight must be in [0, 1]")
+    cols, prior, local = _components(user, w1, h1, user_item_matrix, neighbors)
+    score = group_weight * prior + (1 - group_weight) * local
+    order = np.argsort(-score, kind="stable")
+    return user_item_matrix.columns[cols[order]], _normalize(score[order])
+
+
+def tune_group_weight(w1, h1, training, held_out, *, neighbors=10, k=10):
+    """Maximize mean recall@k over held-out liked titles per user."""
+    if k < 1:
+        raise ValueError("k must be positive")
+    grid = np.linspace(0, 1, 21)
+    recall = np.zeros_like(grid)
+    count = 0
+    for user, titles in held_out.items():
+        wanted = set(titles)
+        if not wanted:
+            continue
+        cols, prior, local = _components(user, w1, h1, training, neighbors)
+        available = training.columns[cols]
+        if not wanted.issubset(available):
+            raise ValueError("validation titles must be present and unseen in training")
+        hits = available.isin(wanted)
+        for index, weight in enumerate(grid):
+            scores = weight * prior + (1 - weight) * local
+            top = np.argsort(-scores, kind="stable")[:k]
+            recall[index] += hits[top].sum() / len(wanted)
+        count += 1
+    if not count:
+        raise ValueError("no validation titles")
+    best = int(recall.argmax())
+    return float(grid[best]), float(recall[best] / count)
+
 
 def get_anime_name(user: int, w1: np.ndarray, h1: np.ndarray, user_item_matrix: pd.DataFrame, anime: pd.DataFrame, n: int = 0) -> list:
     """
@@ -254,8 +302,6 @@ def get_anime_name(user: int, w1: np.ndarray, h1: np.ndarray, user_item_matrix: 
 
     if n < 0:
         n = 0
-    if n > len(rec_anime_id): 
-        n = len(rec_anime_id) - 1
 
     if n:
         return [anime[anime['anime_id'] == anime_id]['name'].values[0] for anime_id in rec_anime_id[:n] if anime_id in anime['anime_id'].values]
